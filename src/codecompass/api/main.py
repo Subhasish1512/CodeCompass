@@ -4,6 +4,7 @@ FastAPI application factory for CodeCompass.
 
 import logging
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +14,17 @@ from codecompass.config import get_settings
 
 # Timing middleware logger
 timing_logger = logging.getLogger("codecompass.timing")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    from codecompass.db import init_db
+    init_db()
+    yield
+    # Shutdown
+    from codecompass.db import close_db
+    close_db()
 
 
 def create_app() -> FastAPI:
@@ -25,7 +37,8 @@ def create_app() -> FastAPI:
         version="0.1.0",
         docs_url="/docs",
         redoc_url="/redoc",
-        openapi_url="/openapi.json"
+        openapi_url="/openapi.json",
+        lifespan=lifespan
     )
 
     # CORS for local development (allow frontend on localhost:5173)
@@ -49,17 +62,6 @@ def create_app() -> FastAPI:
 
     # Include API routes
     app.include_router(router)
-
-    @app.on_event("startup")
-    async def startup():
-        # Initialize database connection pool
-        from codecompass.db import init_db
-        init_db()
-
-    @app.on_event("shutdown")
-    async def shutdown():
-        from codecompass.db import close_db
-        close_db()
 
     return app
 

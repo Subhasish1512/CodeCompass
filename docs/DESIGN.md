@@ -55,14 +55,86 @@ A comprehensive architecture guide for interview preparation. Each module explai
 
 ### What It Does
 
-Converts Python source code into structured AST nodes, then extracts symbols (definitions) and edges (relationships).
+Converts source code into structured AST nodes, then extracts symbols (definitions) and edges (relationships). Supports multiple languages via a registry pattern.
 
 ### Key Components
 
 | File | Purpose |
 |------|---------|
-| `parser.py` | Tree-sitter Python grammar setup, query patterns |
-| `walker.py` | Recursively walks AST, emits symbols and raw edges |
+| `parser.py` | Base `LanguageParser` protocol, `Symbol`, `RawEdge`, `ParsedFile` dataclasses |
+| `python_parser.py` | Tree-sitter Python grammar setup, query patterns, `PythonParser` implementation |
+| `java_parser.py` | Tree-sitter Java grammar setup, query patterns, `JavaParser` implementation |
+| `registry.py` | Language registry: maps extensions → parsers, handles unsupported languages |
+| `walker.py` | (Python-specific) Recursively walks AST, emits symbols and raw edges |
+
+### Language Registry Design
+
+The registry in `registry.py` implements the **Strategy Pattern** for extensible multi-language parsing:
+
+```python
+# Registry functions
+def get_parser_for_file(file_path: str) -> Optional[LanguageParser]:
+    """Return parser instance for file extension, or None if unsupported."""
+    ext = Path(file_path).suffix
+    return _EXTENSION_PARSER_MAP.get(ext)
+
+def get_supported_languages() -> Dict[str, List[str]]:
+    """Return {language_name: [extensions]} for API /languages endpoint."""
+
+def get_language_hint(file_path: str) -> str:
+    """Return language name for file (used in files table), or 'unknown'."""
+```
+
+**Extension Map** (internal):
+```python
+_EXTENSION_PARSER_MAP = {
+    '.py': PythonParser(),
+    '.pyw': PythonParser(),
+    '.pyi': PythonParser(),
+    '.java': JavaParser(),
+}
+```
+
+**Adding a new language** requires only:
+1. Create `<language>_parser.py` implementing `LanguageParser`
+2. Add entry to `_EXTENSION_PARSER_MAP`
+3. Add to `get_supported_languages()` and `get_language_hint()`
+
+No other code changes needed — pipeline, resolver, incremental indexer all use registry.
+
+### Unsupported File Handling
+
+**Rationale**: Graceful degradation for mixed-language repos. Not every file in a repo is indexable.
+
+| Layer | Behavior on Unsupported File |
+|-------|------------------------------|
+| **CLI `codecompass index`** | Skips file, logs warning, continues. Summary at end: "Skipped N unsupported files (.rs, .go)". Exit code 0. |
+| **CLI `codecompass parse`** | Exits with code 2, Rich error panel: "No parser for file.rs. Supported: .py, .java". |
+| **API `/repositories/{id}/index`** | Returns 200 with `files_skipped` count and `errors` list containing "Unsupported language: .rs". |
+| **MCP `search_code` / `find_definition`** | Returns structured tool error: `{"error": "unsupported_language", "extensions": [".py", ".java"]}`. |
+| **Incremental Update** | Treats as unmodified; never re-processes. No error. |
+
+**Why not fail fast?** Real repos contain configs, docs, build files, vendored code. Failing on `.json` or `.md` breaks indexing for the whole repo. Skip + summary is the pragmatic choice.
+
+**Why exit code 2 for `parse`?** `parse` is a diagnostic tool — user explicitly asked to parse one file. Failure is actionable (wrong file, or need to add parser).
+
+### Symbol Kinds Extracted
+
+- `function`, `async_function`, `class`, `method`, `classmethod`, `staticmethod`, `property`, `variable`
+- **Java additions**: `interface`, `enum`, `record`, `constructor`, `annotation_type`, `field`
+
+### Edge Kinds Extracted
+
+| Kind | Source | Target | Confidence |
+|------|--------|--------|------------|
+| `calls` | Caller function | Called function | 0.3-1.0 |
+| `imports` | Module | Imported module | 1.0 |
+| `inherits` | Child class | Parent class | 1.0 |
+| `references` | Usage site | Definition | 0.5 |
+| **Java additions** | | | |
+| `implements` | Class | Interface | 1.0 |
+| `instantiates` | Call site | Constructor | 0.7 |
+| `annotates` | Annotated element | Annotation type | 1.0 |
 
 ### How It Works
 
@@ -292,6 +364,40 @@ new_sha = get_head_commit(repo_id)
 if old_sha == new_sha:
     return "Already at commit"  # No DB changes
 ```
+
+### Language-Aware Incremental Indexing
+
+The incremental indexer now uses the language registry for multi-language repos:
+
+```python
+# In _reindex_file():
+from codecompass.parsing import get_parser_for_file, get_language_for_file
+
+language = get_language_for_file(str(full_path)) or "unknown"
+parser = get_parser_for_file(file_path)
+if parser is None:
+    stats.errors.append(f"No parser available for {file_path}")
+    return file_id  # Skip unsupported, don't fail
+
+parsed = parser.parse(source_code, Path(file_path))
+```
+
+```python
+# In _rereference_files() - pass source_language for cross-language filtering:
+file_record = db.execute_one("SELECT language FROM files WHERE id = %s", (file_id,))
+source_language = file_record["language"] if file_record else "python"
+
+resolved_edges = resolve_edges_for_file(
+    repository_id, file_id, symbols, parsed.edges, import_table, source_language
+)
+```
+
+**Key changes from Python-only:**
+1. `_reindex_file()` uses `get_parser_for_file()` instead of hardcoded `PythonParser()`
+2. File language stored in `files.language` column (from `get_language_for_file()`)
+3. `_rereference_files()` reads file's language from DB and passes to resolver
+4. `resolve_edges_for_file()` filters by `source_language` — prevents cross-language resolution
+5. Unsupported files skipped with error logged, not failing the transaction
 
 ---
 
@@ -825,6 +931,40 @@ async def _call_tool_handler(request: CallToolRequest) -> CallToolResult:
 server.add_request_handler("tools/list", ListToolsRequest, _list_tools_handler)
 server.add_request_handler("tools/call", CallToolRequest, _call_tool_handler)
 ```
+
+### MCP Unsupported Language Handling
+
+When MCP tools encounter unsupported file types during search or symbol lookup, they return structured errors instead of failing silently:
+
+```python
+# In search_code handler - graceful handling
+try:
+    results = hybrid_search(query, repo_id, limit=limit, use_graph_expansion=use_graph)
+    compact = [_compact_result(r) for r in results[:limit]]
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(compact, indent=2))])
+except UnsupportedLanguageError as e:
+    return CallToolResult(content=[TextContent(
+        type="text", 
+        text=json.dumps({
+            "error": "unsupported_language",
+            "message": str(e),
+            "supported_extensions": [".py", ".java"],
+            "hint": "Add a parser for this language in parsing/registry.py"
+        }, indent=2)
+    )])
+```
+
+**Error Response Format**:
+```json
+{
+  "error": "unsupported_language",
+  "message": "No parser available for file.rs",
+  "supported_extensions": [".py", ".java"],
+  "hint": "Add a parser for this language in parsing/registry.py"
+}
+```
+
+This allows the LLM to understand why a search returned fewer results and potentially suggest adding language support.
 
 ### Registration with Claude Code
 

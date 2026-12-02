@@ -6,26 +6,25 @@ Reports honestly including questions where plain agent wins.
 """
 
 import asyncio
-import json
-import time
 import csv
+import json
 import statistics
-from pathlib import Path
-from typing import List, Dict, Any, Optional
-from dataclasses import dataclass, asdict
-from datetime import datetime
-from collections import defaultdict
 
 # Add src to path
 import sys
+import time
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from bench.questions import load_questions, Question
-from bench.run import run_grep, run_bm25, run_vector, run_hybrid, run_graph
-from codecompass.config import get_settings
-from codecompass.db import init_db, close_db
+from bench.questions import Question, load_questions
+from bench.run import run_grep, run_hybrid
+from codecompass.db import close_db, init_db
 from codecompass.db.repository import get_repository_by_name
-from codecompass.indexing.embeddings import compute_embedding
 
 
 @dataclass
@@ -78,7 +77,7 @@ class PlainAgent:
         self.steps += 1
         full_path = Path(self.repo_root) / file_path
         try:
-            with open(full_path, 'r', encoding='utf-8', errors='ignore') as f:
+            with open(full_path, encoding='utf-8', errors='ignore') as f:
                 lines = f.readlines()
             if end_line:
                 content = ''.join(lines[start_line-1:end_line])

@@ -165,8 +165,82 @@ CREATE INDEX idx_edges_kind ON edges (kind);
 - **Mitigation**: Full re-index weekly; `codecompass index --full`.
 
 ### Language Support
-- **Current**: Python only (tree-sitter-python).
+- **Current**: Python (tree-sitter-python), Java (tree-sitter-java).
 - **Future**: Add tree-sitter grammars for JS/TS, Go, Rust.
+
+---
+
+## Supported Languages
+
+| Language | Parser Module | File Extensions | Key Features |
+|----------|---------------|-----------------|--------------|
+| **Python** | `PythonParser` | `.py`, `.pyw`, `.pyi` | Functions, classes, methods, decorators, imports, inheritance |
+| **Java** | `JavaParser` | `.java` | Classes, interfaces, enums, records, annotations, generics, inner classes |
+
+### Adding a New Language Parser
+
+To add support for a new language, follow these steps:
+
+1. **Install tree-sitter grammar**:
+   ```bash
+   pip install tree-sitter-<language>
+   ```
+
+2. **Create parser class** in `src/codecompass/parsing/<language>_parser.py`:
+   ```python
+   from codecompass.parsing import LanguageParser, Symbol, RawEdge, SymbolKind, EdgeKind
+   from tree_sitter import Language, Parser
+   import tree_sitter_<language>
+
+   class <Language>Parser(LanguageParser):
+       def __init__(self):
+           self.language = Language(tree_sitter_<language>.language())
+           self.parser = Parser(self.language)
+       
+       def parse(self, source_code: str, file_path: Path) -> ParsedFile:
+           # 1. Parse to AST
+           tree = self.parser.parse(source_code.encode())
+           
+           # 2. Query for symbols (definitions)
+           symbols = self._extract_symbols(tree, source_code)
+           
+           # 3. Query for edges (calls, imports, inherits, etc.)
+           edges = self._extract_edges(tree, source_code)
+           
+           return ParsedFile(symbols=symbols, edges=edges)
+   ```
+
+3. **Register in `src/codecompass/parsing/registry.py`**:
+   ```python
+   from codecompass.parsing.<language>_parser import <Language>Parser
+   
+   # In get_parser_for_file():
+   if ext in {'.<ext1>', '.<ext2>'}:
+       return <Language>Parser()
+   
+   # In get_supported_languages():
+   "<language>": [".<ext1>", ".<ext2>"]
+   
+   # In get_language_hint():
+       return "<language>"
+   ```
+
+4. **Add tree-sitter queries** for:
+   - Symbol extraction: classes, interfaces, methods, fields, functions
+   - Edge extraction: calls, imports, inheritance, annotations, instantiation
+
+5. **Test with sample code** in `samples/<language>_demo/`
+
+### Java Limitations
+
+| Limitation | Description | Mitigation |
+|------------|-------------|------------|
+| **Generics resolution** | Type parameters (`List<String>`) not fully resolved in call edges | Shows raw method name; filter by confidence |
+| **Dynamic dispatch** | Interface calls (`processor.process()`) can't resolve to implementations without whole-program analysis | Graph shows interface; use `/implementations` endpoint |
+| **Annotation processing** | Only captures annotation presence, not processor-generated code | Treat as metadata; don't rely for call graph |
+| **Lambda/Method refs** | `list.stream().map(String::length)` - target method not resolved | Falls back to name match (low confidence) |
+| **Reflection** | `Class.forName("...").newInstance()` - invisible to static analysis | Not trackable; manual review needed |
+| **Build-time generation** | Code from annotation processors (MapStruct, Lombok) not in source | Index generated sources separately if available |
 
 ### Scale Limits
 - **Symbols**: ~1M symbols per repo before HNSW slowdown.

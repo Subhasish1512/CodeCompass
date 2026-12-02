@@ -37,8 +37,9 @@ from codecompass.indexing.embeddings import embed_chunks_cached, embed_symbols_c
 from codecompass.indexing.incremental import update_repository
 from codecompass.indexing.pipeline import index_repository
 from codecompass.llm.pipeline import answer_question
-from codecompass.parsing import PythonParser
+from codecompass.parsing import PythonParser, get_parser_for_file
 from codecompass.parsing.dataclasses import EdgeKind
+from codecompass.parsing.registry import UnsupportedLanguageError
 from codecompass.search.hybrid import (
     bm25_search_mode,
     multi_stage_search,
@@ -495,16 +496,25 @@ def find_cmd(
 
 @app.command("parse")
 def parse_cmd(
-    file_path: str = typer.Argument(..., help="Path to Python file to parse"),
+    file_path: str = typer.Argument(..., help="Path to file to parse"),
     show_errors: bool = typer.Option(True, "--show-errors/--no-errors", help="Show syntax errors"),
 ):
-    """Parse a Python file and display symbols and raw edges."""
+    """Parse a file and display symbols and raw edges."""
     path = Path(file_path)
     if not path.exists():
         console.print(f"[red]File not found:[/red] {file_path}")
         sys.exit(1)
 
-    parser = PythonParser()
+    parser = get_parser_for_file(file_path)
+    if parser is None:
+        console.print(Panel(
+            f"[red]No parser for file[/red] [bold]{file_path}[/bold]\n"
+            f"Supported extensions: .py, .pyw, .pyi, .java",
+            title="Unsupported Language",
+            border_style="red"
+        ))
+        sys.exit(2)
+
     content = path.read_text(encoding="utf-8", errors="replace")
     result = parser.parse(content, path)
 
@@ -560,6 +570,12 @@ def parse_cmd(
                 details = f"from {mod}{alias} (level={edge.import_level})"
             elif edge.kind == EdgeKind.INHERITS:
                 details = f"class inherits {edge.dst_name}"
+            elif edge.kind == EdgeKind.IMPLEMENTS:
+                details = f"implements {edge.dst_name}"
+            elif edge.kind == EdgeKind.INSTANTIATES:
+                details = f"new {edge.dst_name}"
+            elif edge.kind == EdgeKind.ANNOTATES:
+                details = f"@ {edge.dst_name}"
 
             edge_table.add_row(
                 str(idx),

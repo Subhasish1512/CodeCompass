@@ -34,13 +34,14 @@ from codecompass.graph.traversal import (
 from codecompass.indexing.incremental import update_repository
 from codecompass.indexing.pipeline import index_repository
 from codecompass.llm.pipeline import answer_question
+from codecompass.parsing import get_supported_languages
 from codecompass.search.hybrid import multi_stage_search, search
 
 # Timing middleware logger
 timing_logger = logging.getLogger("codecompass.timing")
 
 
-router = APIRouter(prefix="/api/v1", tags=["CodeCompass"])
+router = APIRouter(prefix="/api/v1")
 
 
 def _serialize_repo(repo: dict) -> dict:
@@ -482,3 +483,19 @@ def get_repo_file(repo_id: int, file_path: str):
 def health_check():
     """Health check endpoint."""
     return {"status": "ok", "service": "codecompass"}
+
+
+# ============================================================================
+# LANGUAGES ENDPOINT
+# ============================================================================
+
+class LanguageInfo(BaseModel):
+    """Language support information."""
+    name: str
+    extensions: List[str]
+
+@router.get("/languages", response_model=List[LanguageInfo])
+def get_languages():
+    """Get list of supported languages and their file extensions."""
+    langs = get_supported_languages()
+    return [LanguageInfo(name=name, extensions=exts) for name, exts in langs.items()]

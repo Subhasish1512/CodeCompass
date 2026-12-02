@@ -1,8 +1,8 @@
 """Data models for the demo application."""
 
 from dataclasses import dataclass
-from typing import Optional, List
 from datetime import datetime
+from typing import List
 
 
 @dataclass

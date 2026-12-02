@@ -6,25 +6,24 @@ Creates a temp git repo, applies scripted commits, runs update after each,
 and compares DB state against a fresh full index.
 """
 
-import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from codecompass.config import get_settings
-from codecompass.db import init_db, close_db
+from codecompass.db import close_db, init_db
 from codecompass.db.repository import (
-    create_repository, get_repository_by_name, list_files,
-    list_symbols, get_symbol, get_file_by_path,
+    get_repository_by_name,
+    get_symbol,
+    list_files,
+    list_symbols,
 )
-from codecompass.indexing.pipeline import index_repository
 from codecompass.indexing.incremental import update_repository
+from codecompass.indexing.pipeline import index_repository
 
 
 def run_cmd(cmd: list, cwd: Path, check=True):
@@ -274,8 +273,8 @@ def full_reindex(repo_dir: Path, repo_name: str) -> dict:
     # Delete existing repo if exists
     init_db()
     try:
-        from codecompass.db.repository import get_repository_by_name, delete_file
         from codecompass.db import get_db
+        from codecompass.db.repository import delete_file, get_repository_by_name
         db = get_db()
         existing = get_repository_by_name(repo_name)
         if existing:

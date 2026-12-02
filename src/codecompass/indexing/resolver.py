@@ -23,7 +23,6 @@ from codecompass.db import get_db
 from codecompass.db.repository import (
     get_edges_from,
     get_symbol,
-    get_symbols_by_name,
 )
 from codecompass.parsing import EdgeKind, RawEdge
 
@@ -114,29 +113,36 @@ def build_import_table(parsed_file) -> ImportTable:
 class EdgeResolver:
     """Resolves raw edges to database symbol IDs."""
 
-    def __init__(self, repository_id: int):
+    def __init__(self, repository_id: int, source_language: str = "python"):
         self.repository_id = repository_id
+        self.source_language = source_language
         self.db = get_db()
         # Cache for symbol lookups
         self._symbol_cache: Dict[str, List[dict]] = {}
         self._qualified_name_cache: Dict[str, dict] = {}
 
     def _get_symbols_by_name(self, name: str) -> List[dict]:
-        """Get symbols by name with caching."""
-        if name not in self._symbol_cache:
-            self._symbol_cache[name] = get_symbols_by_name(name, self.repository_id)
-        return self._symbol_cache[name]
+        """Get symbols by name with caching, filtered by language."""
+        cache_key = f"{name}:{self.source_language}"
+        if cache_key not in self._symbol_cache:
+            # Filter by language to prevent cross-language resolution
+            self._symbol_cache[cache_key] = self.db.execute(
+                "SELECT * FROM v_symbols_with_file WHERE name = %s AND repo_id = %s AND language = %s ORDER BY kind",
+                (name, self.repository_id, self.source_language)
+            )
+        return self._symbol_cache[cache_key]
 
     def _get_symbol_by_qualified_name(self, qualified_name: str) -> Optional[dict]:
-        """Get symbol by qualified name with caching."""
-        if qualified_name not in self._qualified_name_cache:
-            # Search by qualified_name in v_symbols_with_file
+        """Get symbol by qualified name with caching, filtered by language."""
+        cache_key = f"{qualified_name}:{self.source_language}"
+        if cache_key not in self._qualified_name_cache:
+            # Search by qualified_name in v_symbols_with_file, filtered by language
             rows = self.db.execute(
-                "SELECT * FROM v_symbols_with_file WHERE qualified_name = %s AND repo_id = %s",
-                (qualified_name, self.repository_id)
+                "SELECT * FROM v_symbols_with_file WHERE qualified_name = %s AND repo_id = %s AND language = %s",
+                (qualified_name, self.repository_id, self.source_language)
             )
-            self._qualified_name_cache[qualified_name] = rows[0] if rows else None
-        return self._qualified_name_cache[qualified_name]
+            self._qualified_name_cache[cache_key] = rows[0] if rows else None
+        return self._qualified_name_cache[cache_key]
 
     def resolve_edges(
         self,
@@ -176,7 +182,83 @@ class EdgeResolver:
             )
             resolved.append(resolved_edge)
 
+        # Post-process: add method-level IMPLEMENTS edges for class-level implements
+        method_implements = self._resolve_method_implements(resolved, symbols)
+        resolved.extend(method_implements)
+
         return resolved
+
+    def _resolve_method_implements(
+        self,
+        resolved_edges: List[ResolvedEdge],
+        file_symbols: List[dict]
+    ) -> List[ResolvedEdge]:
+        """
+        Resolve method-level IMPLEMENTS edges from class-level IMPLEMENTS edges.
+
+        When a class implements an interface, find matching methods (same name and signature)
+        and create method-level IMPLEMENTS edges so callers of interface methods
+        can find implementing methods.
+        """
+        # Find all resolved class-level IMPLEMENTS edges
+        class_implements = [
+            e for e in resolved_edges
+            if e.edge_type == "implements" and e.dst_symbol_id is not None
+        ]
+
+        if not class_implements:
+            return []
+
+        # Build method lookup by (class_id, method_name) for quick matching
+        methods_by_class = defaultdict(lambda: defaultdict(list))
+        for sym in file_symbols:
+            if sym["kind"] == "method" and sym.get("scope_symbol_id"):
+                methods_by_class[sym["scope_symbol_id"]][sym["name"]].append(sym)
+
+        # Also need to find interface methods - query database for them
+        method_implements = []
+
+        for impl_edge in class_implements:
+            impl_class_id = impl_edge.src_symbol_id
+            interface_id = impl_edge.dst_symbol_id
+
+            # Get methods in implementing class
+            impl_methods = methods_by_class.get(impl_class_id, {})
+
+            # Get methods in interface from database
+            interface_methods = self._get_interface_methods(interface_id)
+
+            # Match methods by name
+            for method_name, impl_method_list in impl_methods.items():
+                if method_name in interface_methods:
+                    for impl_method in impl_method_list:
+                        for intf_method in interface_methods[method_name]:
+                            # Check signature compatibility (simplified: just name match for now)
+                            method_implements.append(ResolvedEdge(
+                                src_symbol_id=impl_method["id"],
+                                dst_symbol_id=intf_method["id"],
+                                dst_name=method_name,
+                                edge_type="implements",
+                                confidence=0.8,
+                                resolution_method="method_implements",
+                                src_file_id=impl_edge.src_file_id,
+                                dst_file_id=impl_edge.dst_file_id,
+                                line=impl_edge.line,
+                                col=impl_edge.col
+                            ))
+
+        return method_implements
+
+    def _get_interface_methods(self, interface_id: int) -> Dict[str, List[dict]]:
+        """Get all methods defined in an interface, grouped by name."""
+        rows = self.db.execute(
+            "SELECT * FROM v_symbols_with_file WHERE scope_symbol_id = %s AND kind = 'method' AND repo_id = %s",
+            (interface_id, self.repository_id)
+        )
+        methods = defaultdict(list)
+        for row in rows:
+            methods[row["name"]].append(row)
+        return methods
 
     def _build_class_hierarchy(self, symbols: List[dict]) -> Dict[int, List[int]]:
         """Build class inheritance hierarchy for method resolution."""
@@ -418,6 +500,7 @@ def resolve_edges_for_file(
     symbols: List[dict],
     raw_edges: List[RawEdge],
     import_table: ImportTable,
+    source_language: str = "python"
 ) -> List[ResolvedEdge]:
     """
     Convenience function to resolve edges for a single file.
@@ -428,9 +511,10 @@ def resolve_edges_for_file(
         symbols: Symbols in this file
         raw_edges: Raw edges from parser
         import_table: Import table for this file
+        source_language: Language of the source file (for cross-language filtering)
 
     Returns:
         List of resolved edges
     """
-    resolver = EdgeResolver(repository_id)
+    resolver = EdgeResolver(repository_id, source_language)
     return resolver.resolve_edges(file_id, symbols, raw_edges, import_table)

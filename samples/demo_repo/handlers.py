@@ -1,13 +1,11 @@
 """Request handlers for the demo application."""
 
 # Import aliases for testing resolution
-from .services import UserService as US, ProductService as PS
-from .services import OrderService
-from .models import User, Product, Order, OrderItem
-
 # Relative imports
-from . import models
-from .models import Order as OrderModel
+from .models import OrderItem
+from .services import OrderService
+from .services import ProductService as PS
+from .services import UserService as US
 
 
 class BaseHandler:

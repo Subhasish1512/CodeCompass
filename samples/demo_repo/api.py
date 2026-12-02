@@ -1,14 +1,16 @@
 """API endpoints for the demo application."""
 
 from typing import Optional
-from .handlers import (
-    UserHandler, ProductHandler, OrderHandler,
-    validate_and_process, process_user_order,
-    AdminHandler, SecureHandler
-)
-from .models import User, Product, Order
-from .services import UserService, ProductService, OrderService
 
+from .handlers import (
+    AdminHandler,
+    OrderHandler,
+    ProductHandler,
+    SecureHandler,
+    UserHandler,
+    process_user_order,
+    validate_and_process,
+)
 
 # Global handler instances (singleton pattern)
 _user_handler: Optional[UserHandler] = None

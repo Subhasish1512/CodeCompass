@@ -30,6 +30,8 @@ from mcp.types import (
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from pathlib import Path
+
 from codecompass.db import close_db, init_db
 from codecompass.db.repository import get_repository_by_name, list_repositories
 from codecompass.db.search import (
@@ -39,6 +41,10 @@ from codecompass.db.search import (
     transitive_callees,
     transitive_callers,
     transitive_impact,
+)
+from codecompass.parsing import (
+    UnsupportedLanguageError,
+    get_supported_languages,
 )
 from codecompass.search.hybrid import search as hybrid_search
 
@@ -194,6 +200,18 @@ async def _search_code_handler(arguments: Dict[str, Any]) -> CallToolResult:
         results = hybrid_search(query, repo_id, limit=limit, use_graph_expansion=use_graph, graph_depth=2)
         compact = [_compact_result(r) for r in results[:limit]]
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(compact, indent=2))])
+    except UnsupportedLanguageError as e:
+        langs = get_supported_languages()
+        exts = [ext for exts_list in langs.values() for ext in exts_list]
+        return CallToolResult(content=[TextContent(
+            type="text",
+            text=json.dumps({
+                "error": "unsupported_language",
+                "message": str(e),
+                "supported_extensions": exts,
+                "hint": "Add a parser for this language in parsing/registry.py"
+            }, indent=2)
+        )])
     finally:
         close_db()
 

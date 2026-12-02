@@ -40,7 +40,7 @@ from codecompass.indexing.embeddings import (
 )
 from codecompass.indexing.resolver import build_import_table, resolve_edges_for_file
 from codecompass.indexing.walker import WalkStats, discover_files
-from codecompass.parsing import PythonParser, get_language_for_file
+from codecompass.parsing import get_language_for_file, get_parser_for_file
 
 
 @dataclass
@@ -276,7 +276,11 @@ def _index_file_with_resolver(
     # Parse and extract symbols/edges
     try:
         source_code = content.decode("utf-8")
-        parser = PythonParser()
+        parser = get_parser_for_file(rel_path)
+        if parser is None:
+            stats.errors.append(f"No parser available for {rel_path}")
+            stats.files_skipped += 1
+            return file_id
         parsed = parser.parse(source_code, Path(rel_path))
 
         symbols = parsed.symbols
@@ -337,9 +341,13 @@ def _index_file_with_resolver(
     # Get symbol records for resolver
     symbol_records = list_symbols(file_id)
 
+    # Get file language for cross-language filtering
+    file_record = get_db().execute_one("SELECT language FROM files WHERE id = %s", (file_id,))
+    source_language = file_record["language"] if file_record else "python"
+
     # Resolve edges
     resolved_edges = resolve_edges_for_file(
-        repository_id, file_id, symbol_records, raw_edges, import_table
+        repository_id, file_id, symbol_records, raw_edges, import_table, source_language
     )
 
     # Insert resolved edges

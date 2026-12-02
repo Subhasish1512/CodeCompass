@@ -43,7 +43,7 @@ from codecompass.indexing.pipeline import (
     compute_file_hash,
     read_file_safely,
 )
-from codecompass.parsing import PythonParser, get_language_for_file
+from codecompass.parsing import get_language_for_file, get_parser_for_file
 
 
 class FileChangeType(Enum):
@@ -104,11 +104,11 @@ def compute_diff(repo_root: Path, old_commit_sha: str, new_commit_sha: str) -> L
     changes = []
 
     for patch in diff:
-        old_file = patch.old_file
-        new_file = patch.new_file
+        old_file = patch.delta.old_file
+        new_file = patch.delta.new_file
 
-        old_path = old_file.path if old_file.id != pygit2.GIT_OID_ZERO else None
-        new_path = new_file.path if new_file.id != pygit2.GIT_OID_ZERO else None
+        old_path = old_file.path if old_file.id != pygit2.GIT_OID_HEX_ZERO else None
+        new_path = new_file.path if new_file.id != pygit2.GIT_OID_HEX_ZERO else None
 
         if old_path and new_path and old_path != new_path:
             # Rename
@@ -116,8 +116,8 @@ def compute_diff(repo_root: Path, old_commit_sha: str, new_commit_sha: str) -> L
                 change_type=FileChangeType.RENAMED,
                 old_path=old_path,
                 new_path=new_path,
-                old_hash=bytes(old_file.id) if old_file.id != pygit2.GIT_OID_ZERO else None,
-                new_hash=bytes(new_file.id) if new_file.id != pygit2.GIT_OID_ZERO else None,
+                old_hash=old_file.id.raw if old_file.id != pygit2.GIT_OID_HEX_ZERO else None,
+                new_hash=new_file.id.raw if new_file.id != pygit2.GIT_OID_HEX_ZERO else None,
             ))
         elif old_path and not new_path:
             # Deleted
@@ -125,7 +125,7 @@ def compute_diff(repo_root: Path, old_commit_sha: str, new_commit_sha: str) -> L
                 change_type=FileChangeType.DELETED,
                 old_path=old_path,
                 new_path=None,
-                old_hash=bytes(old_file.id) if old_file.id != pygit2.GIT_OID_ZERO else None,
+                old_hash=old_file.id.raw if old_file.id != pygit2.GIT_OID_HEX_ZERO else None,
                 new_hash=None,
             ))
         elif not old_path and new_path:
@@ -135,7 +135,7 @@ def compute_diff(repo_root: Path, old_commit_sha: str, new_commit_sha: str) -> L
                 old_path=None,
                 new_path=new_path,
                 old_hash=None,
-                new_hash=bytes(new_file.id) if new_file.id != pygit2.GIT_OID_ZERO else None,
+                new_hash=new_file.id.raw if new_file.id != pygit2.GIT_OID_HEX_ZERO else None,
             ))
         elif old_path and new_path:
             # Modified
@@ -143,8 +143,8 @@ def compute_diff(repo_root: Path, old_commit_sha: str, new_commit_sha: str) -> L
                 change_type=FileChangeType.MODIFIED,
                 old_path=old_path,
                 new_path=new_path,
-                old_hash=bytes(old_file.id) if old_file.id != pygit2.GIT_OID_ZERO else None,
-                new_hash=bytes(new_file.id) if new_file.id != pygit2.GIT_OID_ZERO else None,
+                old_hash=old_file.id.raw if old_file.id != pygit2.GIT_OID_HEX_ZERO else None,
+                new_hash=new_file.id.raw if new_file.id != pygit2.GIT_OID_HEX_ZERO else None,
             ))
 
     return changes
@@ -246,10 +246,13 @@ def _reindex_file(repository_id: int, file_path: str, repo_root: Path, stats: In
         delete_symbols_by_file(file_id)
         delete_edges_by_file(file_id)
 
-    # Parse and extract symbols/edges
+    # Parse and extract symbols/edges using appropriate parser
     try:
         source_code = content.decode("utf-8")
-        parser = PythonParser()
+        parser = get_parser_for_file(file_path)
+        if parser is None:
+            stats.errors.append(f"No parser available for {file_path}")
+            return file_id
         parsed = parser.parse(source_code, Path(file_path))
 
         symbols = parsed.symbols
@@ -353,7 +356,7 @@ def _reindex_file(repository_id: int, file_path: str, repo_root: Path, stats: In
     return file_id, old_symbol_ids
 
 
-def _rereference_files(repository_id: int, referencing_file_ids: Set[int], stats: IndexStats) -> None:
+def _rereference_files(repository_id: int, referencing_file_ids: Set[int], stats: IndexStats, repo_root: Path) -> None:
     """
     Re-resolve edges from unchanged files that point to symbols in changed files.
 
@@ -378,9 +381,7 @@ def _rereference_files(repository_id: int, referencing_file_ids: Set[int], stats
         # Get all raw edges from this file's symbols
         # We need to re-parse the file to get raw edges
         file_path = file_row["path"]
-        Path(file_row["path"])  # This is relative, we need repo root
-        # We'll need the repo root - for now skip if we can't find it
-        # In practice, we should store repo_root in the function call
+        full_path = repo_root / file_path
 
         # For now, re-resolve by deleting and re-creating edges from this file
         # This is simpler and more robust
@@ -389,27 +390,26 @@ def _rereference_files(repository_id: int, referencing_file_ids: Set[int], stats
         # Get raw edges from the parsed file
         # We need to re-parse
         settings = get_settings()
-        Path(file_row["path"]).parent  # This won't work...
-        # Actually we need the actual repo root path
-
-        # Simpler approach: re-parse the file from disk
         try:
-            content = read_file_safely(Path(file_path), settings.max_file_size_mb)
+            content = read_file_safely(full_path, settings.max_file_size_mb)
             if content is None:
                 continue
 
             source_code = content.decode("utf-8")
-            parser = PythonParser()
+            parser = get_parser_for_file(file_path)
+            if parser is None:
+                stats.errors.append(f"No parser available for re-resolution: {file_path}")
+                continue
             parsed = parser.parse(source_code, Path(file_path))
 
             # Build import table
             from codecompass.indexing.resolver import build_import_table
             import_table = build_import_table(parsed)
 
-            # Resolve edges
+            # Resolve edges with language filtering
             from codecompass.indexing.resolver import resolve_edges_for_file
             resolved_edges = resolve_edges_for_file(
-                repository_id, file_id, symbols, parsed.edges, import_table
+                repository_id, file_id, symbols, parsed.edges, import_table, file_row["language"]
             )
 
             # Insert resolved edges
@@ -526,7 +526,7 @@ def update_repository(name: str, show_progress: bool = False) -> UpdateStats:
                 referencing_files = _get_referencing_files(repository_id, all_changed_symbol_ids)
                 if referencing_files:
                     print(f"Re-resolving edges in {len(referencing_files)} referencing files...")
-                    _rereference_files(repository_id, referencing_files, update_stats)
+                    _rereference_files(repository_id, referencing_files, update_stats, repo_root)
 
             # Update index state
             all_file_ids = [f["id"] for f in list_files(repository_id)]

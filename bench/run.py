@@ -4,28 +4,25 @@ Benchmark runner for comparing search methods.
 Runs each question through multiple search modes and computes metrics.
 """
 
+import csv
+import json
+import random
+import statistics
 import subprocess
 import time
-import json
-import csv
-import statistics
-import random
-from pathlib import Path
-from typing import Optional, List, Dict, Tuple
-from dataclasses import dataclass, asdict, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from collections import defaultdict
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
-from codecompass.config import get_settings
-from codecompass.db import init_db, close_db
-from codecompass.db.repository import get_repository_by_name
-from codecompass.search.bm25 import bm25_search
-from codecompass.search.vector import vector_search
-from codecompass.search.hybrid import search, multi_stage_search
-from codecompass.graph.traversal import find_callers, find_callees, get_transitive_impact
-from codecompass.db.search import find_all_references
 from bench.questions import Question, load_questions
-
+from codecompass.db import close_db, init_db
+from codecompass.db.repository import get_repository_by_name
+from codecompass.db.search import find_all_references
+from codecompass.graph.traversal import find_callees, find_callers, get_transitive_impact
+from codecompass.search.bm25 import bm25_search
+from codecompass.search.hybrid import search
+from codecompass.search.vector import vector_search
 
 # ============================================================================
 # RESULT DATACLASSES
@@ -362,10 +359,12 @@ def run_single_question(
 
 def run_index_benchmark(repository: str) -> IndexBenchmarkResult:
     """Benchmark indexing performance."""
-    import psutil
     import os
-    from codecompass.indexing.pipeline import index_repository
+
+    import psutil
+
     from codecompass.db.repository import get_repository_by_name
+    from codecompass.indexing.pipeline import index_repository
 
     init_db()
     try:
@@ -385,7 +384,7 @@ def run_index_benchmark(repository: str) -> IndexBenchmarkResult:
                 if f.endswith('.py'):
                     filepath = os.path.join(root, f)
                     try:
-                        with open(filepath, 'r', encoding='utf-8', errors='ignore') as fp:
+                        with open(filepath, encoding='utf-8', errors='ignore') as fp:
                             total_loc += sum(1 for _ in fp)
                         total_files += 1
                     except Exception:
@@ -428,8 +427,8 @@ def run_index_benchmark(repository: str) -> IndexBenchmarkResult:
 
 def run_incremental_benchmark(repository: str, num_commits: int = 5) -> List[Dict]:
     """Benchmark incremental update latency over N simulated commits."""
-    from codecompass.indexing.incremental import update_repository
     from codecompass.db.repository import get_repository_by_name
+    from codecompass.indexing.incremental import update_repository
 
     init_db()
     try:
@@ -749,7 +748,6 @@ def print_metrics_table(metrics: List[BenchmarkMetrics]):
 
 
 if __name__ == "__main__":
-    import sys
     import argparse
 
     parser = argparse.ArgumentParser(description="Run CodeCompass benchmarks")

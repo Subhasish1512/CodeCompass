@@ -379,7 +379,7 @@ def find_callers(symbol_id: int) -> List[Dict]:
     """Find direct callers of a symbol."""
     db = get_db()
     rows = db.execute(
-        "SELECT * FROM v_edges_with_names WHERE dst_symbol_id = %s AND kind = 'calls'",
+        "SELECT * FROM v_edges_with_names WHERE dst_symbol_id = %s AND kind IN ('calls', 'implements')",
         (symbol_id,)
     )
     # Normalize to source symbol (the caller)

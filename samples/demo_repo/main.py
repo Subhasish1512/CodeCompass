@@ -2,8 +2,8 @@
 Demo repository for CodeCompass smoke testing.
 """
 
-from typing import List, Optional
 from dataclasses import dataclass
+from typing import List, Optional
 
 
 @dataclass

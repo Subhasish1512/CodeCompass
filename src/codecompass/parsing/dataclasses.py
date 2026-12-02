@@ -16,6 +16,13 @@ class SymbolKind(str, Enum):
     METHOD = "method"
     VARIABLE = "variable"
     MODULE = "module"
+    INTERFACE = "interface"
+    ENUM = "enum"
+    RECORD = "record"
+    ANNOTATION_TYPE = "annotation_type"
+    CONSTRUCTOR = "constructor"
+    FIELD = "field"
+    IMPORT = "import"
 
 
 class EdgeKind(str, Enum):
@@ -23,6 +30,10 @@ class EdgeKind(str, Enum):
     CALLS = "calls"
     IMPORTS = "imports"
     INHERITS = "inherits"
+    INSTANTIATES = "instantiates"
+    IMPLEMENTS = "implements"
+    ANNOTATES = "annotates"
+    REFERENCES = "references"
 
 
 @dataclass(frozen=True)

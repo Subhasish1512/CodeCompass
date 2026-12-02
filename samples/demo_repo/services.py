@@ -1,7 +1,8 @@
 """Business logic services for the demo application."""
 
 from typing import List, Optional
-from .models import User, Order, OrderItem, Product
+
+from .models import Order, OrderItem, Product, User
 
 
 class UserService:

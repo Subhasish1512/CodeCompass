@@ -2,9 +2,10 @@
 
 import hashlib
 import json
-from typing import Any, Dict, List, Optional
 from datetime import datetime
-from .models import User, Product, Order
+from typing import Any, Dict, List, Optional
+
+from .models import Order, Product, User
 
 
 def hash_password(password: str) -> str:
@@ -224,7 +225,7 @@ API_VERSION = "1.0.0"
 # Function that calls multiple other functions
 def initialize_demo_data() -> Dict[str, Any]:
     """Initialize demo data - calls multiple service functions."""
-    from .services import UserService, ProductService, OrderService
+    from .services import OrderService, ProductService, UserService
 
     user_service = UserService()
     product_service = ProductService()
